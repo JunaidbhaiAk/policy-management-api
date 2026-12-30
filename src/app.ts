@@ -2,8 +2,10 @@ import express, { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 import { MulterError } from "multer";
 import { connectDb } from "./db";
+import { messagesRouter } from "./routes/messages";
 import { policiesRouter } from "./routes/policies";
 import { uploadRouter } from "./routes/upload";
+import { startMessageScheduler } from "./services/messageScheduler";
 
 const app = express();
 app.use(express.json());
@@ -14,6 +16,7 @@ app.get("/health", (_req, res) => {
 
 app.use("/api/upload", uploadRouter);
 app.use("/api/policies", policiesRouter);
+app.use("/api/messages", messagesRouter);
 
 if (process.env.NODE_ENV === "development") {
   app.get("/debug/cpu", (_req, res) => {
@@ -41,6 +44,7 @@ app.use(
 async function start() {
   await connectDb();
   console.log("MongoDB connected");
+  startMessageScheduler();
 
   const port = Number(process.env.PORT) || 3000;
   const server = app.listen(port, (error) => {
