@@ -1,6 +1,7 @@
 import express, { NextFunction, Request, Response } from "express";
 import { MulterError } from "multer";
 import { connectDb } from "./db";
+import { policiesRouter } from "./routes/policies";
 import { uploadRouter } from "./routes/upload";
 
 const app = express();
@@ -11,6 +12,7 @@ app.get("/health", (_req, res) => {
 });
 
 app.use("/api/upload", uploadRouter);
+app.use("/api/policies", policiesRouter);
 
 // Express needs all four parameters here to know this is the error handler.
 app.use(
