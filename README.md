@@ -50,6 +50,8 @@ curl -F "file=@data-sheet.csv" http://localhost:3000/api/upload
 }
 ```
 
+In an `.xlsx` file, format the zip column as text. Otherwise Excel drops a zero at the start of a zip code.
+
 `row` is the row number in the sheet, where row 1 is the header. Uploading the same file again updates the data and does not create duplicates.
 
 ### Search policies by username

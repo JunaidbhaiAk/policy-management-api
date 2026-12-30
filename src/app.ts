@@ -53,6 +53,8 @@ async function start() {
   });
 
   function shutdown() {
+    // Without this, a client that keeps its connection open could block close().
+    server.prependListener("request", (_req, res) => res.setHeader("Connection", "close"));
     // close() waits for requests that are still running.
     server.close(async () => {
       await mongoose.disconnect();

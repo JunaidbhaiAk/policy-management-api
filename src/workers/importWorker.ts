@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
@@ -33,7 +34,8 @@ const carrierIds = new Map<string, Types.ObjectId>();
 
 function readRows(filePath: string) {
   // raw keeps CSV cells as text, so zip codes and dates are not changed.
-  const workbook = XLSX.readFile(filePath, { raw: true, codepage: 65001 });
+  // XLSX.readFile breaks the first column name of a CSV saved by Excel as UTF-8.
+  const workbook = XLSX.read(readFileSync(filePath), { raw: true, codepage: 65001 });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   return XLSX.utils.sheet_to_json<SheetRow>(sheet);
 }
@@ -52,7 +54,8 @@ function toDate(cell: Cell) {
 }
 
 function isValidDate(cell: Cell) {
-  if (typeof cell === "number") return !Number.isNaN(toDate(cell).getTime());
+  // Excel dates end at day 2958465, which is 31 December 9999.
+  if (typeof cell === "number") return cell > 0 && cell < 2958466;
   return dayjs(toText(cell), "YYYY-MM-DD", true).isValid();
 }
 

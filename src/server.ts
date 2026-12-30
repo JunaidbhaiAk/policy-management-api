@@ -15,12 +15,13 @@ let serverStopping = false;
 
 function startApp() {
   highChecks = 0;
+  // A timer meant for the old app must not kill the new one.
+  clearTimeout(killTimer);
+  killTimer = undefined;
   app = fork(appPath);
   console.log(`App started with pid ${app.pid}`);
 
   app.on("exit", (code, signal) => {
-    clearTimeout(killTimer);
-    killTimer = undefined;
     console.log(`App stopped (code ${code}, signal ${signal})`);
 
     if (serverStopping) process.exit(0);
@@ -31,7 +32,8 @@ function startApp() {
 function stopApp() {
   if (killTimer) return;
 
-  if (app.connected) app.send("shutdown");
+  // The empty callback ignores the error if the app has just exited.
+  if (app.connected) app.send("shutdown", () => {});
   // A stuck app cannot read the message, so it is killed after 10 seconds.
   killTimer = setTimeout(() => app.kill("SIGKILL"), 10_000);
 }

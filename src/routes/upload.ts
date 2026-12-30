@@ -38,6 +38,10 @@ uploadRouter.post("/", upload.single("file"), async (req, res) => {
 
   try {
     const result = await runImport(req.file.path);
+    if (result.totalRows === 0) {
+      res.status(400).json({ message: "The file has no data rows" });
+      return;
+    }
     res.json({ message: "Import completed", ...result });
   } finally {
     await unlink(req.file.path);
