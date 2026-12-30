@@ -1,4 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
+import mongoose from "mongoose";
 import { MulterError } from "multer";
 import { connectDb } from "./db";
 import { policiesRouter } from "./routes/policies";
@@ -13,6 +14,16 @@ app.get("/health", (_req, res) => {
 
 app.use("/api/upload", uploadRouter);
 app.use("/api/policies", policiesRouter);
+
+if (process.env.NODE_ENV === "development") {
+  app.get("/debug/cpu", (_req, res) => {
+    res.on("finish", () => {
+      const stopAt = Date.now() + 30_000;
+      while (Date.now() < stopAt);
+    });
+    res.json({ message: "CPU will be busy for 30 seconds" });
+  });
+}
 
 // Express needs all four parameters here to know this is the error handler.
 app.use(
@@ -32,10 +43,27 @@ async function start() {
   console.log("MongoDB connected");
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, (error) => {
+  const server = app.listen(port, (error) => {
     if (error) throw error;
     console.log(`API listening on port ${port}`);
   });
+
+  function shutdown() {
+    // close() waits for requests that are still running.
+    server.close(async () => {
+      await mongoose.disconnect();
+      process.exit(0);
+    });
+  }
+
+  process.on("message", (message) => {
+    if (message === "shutdown") shutdown();
+  });
+  // The parent is gone, so nothing is left to manage this process.
+  process.on("disconnect", shutdown);
 }
+
+// Ctrl+C reaches both processes. The parent decides when this one stops.
+process.on("SIGINT", () => {});
 
 start();
