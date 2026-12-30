@@ -4,7 +4,7 @@ import customParseFormat from "dayjs/plugin/customParseFormat";
 import mongoose, { Types } from "mongoose";
 import * as XLSX from "xlsx";
 import { connectDb } from "../db";
-import { Account } from "../models/Account";
+import { Account, IAccount } from "../models/Account";
 import { Agent } from "../models/Agent";
 import { Carrier } from "../models/Carrier";
 import { Category } from "../models/Category";
@@ -103,73 +103,89 @@ async function getCarrierId(companyName: string) {
   return carrier._id;
 }
 
-async function saveUser(row: SheetRow) {
-  const email = toText(row.email);
-  const firstName = toText(row.firstname);
-
-  const user = await User.findOneAndUpdate(
-    { email, firstName },
-    {
-      dob: toDate(row.dob),
-      address: toText(row.address),
-      phone: toText(row.phone),
-      state: toText(row.state),
-      zip: toText(row.zip),
-      gender: toText(row.gender),
-      userType: toText(row.userType),
-    },
-    { upsert: true, returnDocument: "after" },
-  );
-  return user._id;
+function userKey(email: string, firstName: string) {
+  return JSON.stringify([email, firstName]);
 }
 
-async function saveRow(row: SheetRow): Promise<IPolicy> {
-  await saveAgent(toText(row.agent));
-  const categoryId = await getCategoryId(toText(row.category_name));
-  const companyId = await getCarrierId(toText(row.company_name));
-  const userId = await saveUser(row);
+async function saveUsers(rows: SheetRow[]) {
+  await User.bulkWrite(
+    rows.map((row) => ({
+      updateOne: {
+        filter: { email: toText(row.email), firstName: toText(row.firstname) },
+        update: {
+          $set: {
+            dob: toDate(row.dob),
+            address: toText(row.address),
+            phone: toText(row.phone),
+            state: toText(row.state),
+            zip: toText(row.zip),
+            gender: toText(row.gender),
+            userType: toText(row.userType),
+          },
+        },
+        upsert: true,
+      },
+    })),
+  );
 
-  const account = { accountName: toText(row.account_name), userId };
-  await Account.updateOne(account, account, { upsert: true });
+  // bulkWrite does not return the ids of users that already existed.
+  const emails = rows.map((row) => toText(row.email));
+  const users = await User.find({ email: { $in: emails } }, "email firstName").lean();
+  return new Map(users.map((user) => [userKey(user.email, user.firstName), user._id]));
+}
 
-  return {
-    policyNumber: toText(row.policy_number),
-    startDate: toDate(row.policy_start_date),
-    endDate: toDate(row.policy_end_date),
-    categoryId,
-    companyId,
-    userId,
-  };
+async function saveRows(rows: SheetRow[]) {
+  const userIds = await saveUsers(rows);
+  const accounts: IAccount[] = [];
+  const policies: IPolicy[] = [];
+
+  for (const row of rows) {
+    const userId = userIds.get(userKey(toText(row.email), toText(row.firstname)));
+    if (!userId) throw new Error(`User for row ${row.__rowNum__ + 1} was not saved`);
+
+    await saveAgent(toText(row.agent));
+    accounts.push({ accountName: toText(row.account_name), userId });
+    policies.push({
+      policyNumber: toText(row.policy_number),
+      startDate: toDate(row.policy_start_date),
+      endDate: toDate(row.policy_end_date),
+      categoryId: await getCategoryId(toText(row.category_name)),
+      companyId: await getCarrierId(toText(row.company_name)),
+      userId,
+    });
+  }
+
+  await Account.bulkWrite(
+    accounts.map((account) => ({
+      updateOne: { filter: account, update: { $set: account }, upsert: true },
+    })),
+  );
+  await Policy.bulkWrite(
+    policies.map((policy) => ({
+      updateOne: {
+        filter: { policyNumber: policy.policyNumber },
+        update: { $set: policy },
+        upsert: true,
+      },
+    })),
+  );
 }
 
 async function importFile(filePath: string): Promise<ImportResult> {
   const rows = readRows(filePath);
-  const policies: IPolicy[] = [];
+  const validRows: SheetRow[] = [];
   const skipped: SkippedRow[] = [];
 
   for (const row of rows) {
     const reason = findProblem(row);
-    if (reason) {
-      skipped.push({ row: row.__rowNum__ + 1, reason });
-      continue;
-    }
-    // A database error is not a bad row, so it stops the whole import.
-    policies.push(await saveRow(row));
+    if (reason) skipped.push({ row: row.__rowNum__ + 1, reason });
+    else validRows.push(row);
   }
 
-  if (policies.length > 0) {
-    await Policy.bulkWrite(
-      policies.map((policy) => ({
-        updateOne: {
-          filter: { policyNumber: policy.policyNumber },
-          update: { $set: policy },
-          upsert: true,
-        },
-      })),
-    );
-  }
+  // A database error is not a bad row, so it stops the whole import.
+  if (validRows.length > 0) await saveRows(validRows);
 
-  return { totalRows: rows.length, imported: policies.length, skipped };
+  return { totalRows: rows.length, imported: validRows.length, skipped };
 }
 
 async function run() {
