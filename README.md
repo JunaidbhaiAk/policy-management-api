@@ -19,9 +19,22 @@ docker compose down      # stop, keep the data
 docker compose down -v   # stop and delete the data
 ```
 
+## Import the APIs into Apidog or Postman
+
+[`openapi.json`](openapi.json) describes every endpoint in OpenAPI 3.0 format: parameters, request and response schemas, sample bodies and error responses.
+
+- **Apidog:** open a project, go to **Project Settings > Import Data** and select the file. Turn on **Import Servers as Environments** to get the `http://localhost:3000` address.
+- **Postman:** click **Import** and select the file.
+
+After the import:
+
+- For the upload request, choose your own data sheet in the `file` field.
+- For a scheduled message, change `day` and `time`. The sample date is far in the future.
+- Do not include `/debug/cpu` when you run all requests together. The other requests wait or fail for about 30 seconds.
+
 ## APIs
 
-The commands below are for bash. On Windows, run them in Git Bash.
+You can also call the APIs with `curl`. The commands below are for bash. On Windows, run them in Git Bash.
 
 ### Health check
 
