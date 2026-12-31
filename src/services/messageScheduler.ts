@@ -21,6 +21,7 @@ async function saveDueMessages() {
         { upsert: true },
       );
       await ScheduledMessage.updateOne({ _id: due._id }, { status: "done" });
+      console.log(`Scheduled message saved: ${due.message}`);
     }
   } catch (error) {
     console.error("Could not save the due messages:", error);
