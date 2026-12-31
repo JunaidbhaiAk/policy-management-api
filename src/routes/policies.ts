@@ -38,22 +38,13 @@ policiesRouter.get("/aggregate", async (req, res) => {
   const limit = Math.min(requestedLimit, 100);
 
   const users = await Policy.aggregate([
-    {
-      $lookup: {
-        from: "categories",
-        localField: "categoryId",
-        foreignField: "_id",
-        as: "category",
-      },
-    },
-    {
-      $lookup: {
-        from: "carriers",
-        localField: "companyId",
-        foreignField: "_id",
-        as: "carrier",
-      },
-    },
+    // $lookup returns an array, and $unwind turns it into a single object.
+    { $lookup: { from: "categories", localField: "categoryId", foreignField: "_id", as: "category" } },
+    { $unwind: "$category" },
+    { $lookup: { from: "carriers", localField: "companyId", foreignField: "_id", as: "carrier" } },
+    { $unwind: "$carrier" },
+    { $lookup: { from: "users", localField: "userId", foreignField: "_id", as: "user" } },
+    { $unwind: "$user" },
     {
       $group: {
         _id: "$userId",
@@ -63,26 +54,12 @@ policiesRouter.get("/aggregate", async (req, res) => {
             policyNumber: "$policyNumber",
             startDate: "$startDate",
             endDate: "$endDate",
-            categoryName: { $first: "$category.categoryName" },
-            companyName: { $first: "$carrier.companyName" },
+            categoryName: "$category.categoryName",
+            companyName: "$carrier.companyName",
           },
         },
-      },
-    },
-    {
-      $lookup: {
-        from: "users",
-        localField: "_id",
-        foreignField: "_id",
-        as: "user",
-      },
-    },
-    {
-      $project: {
         firstName: { $first: "$user.firstName" },
         email: { $first: "$user.email" },
-        totalPolicies: 1,
-        policies: 1,
       },
     },
     // Many users have the same total, so _id keeps the page order fixed.
