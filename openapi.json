@@ -1,0 +1,1229 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Policy Management API",
+    "version": "1.0.0",
+    "description": "Imports policy data from an XLSX or CSV file, searches it, groups it by user, and saves messages at a chosen time.\n\nNo login or token is needed.\n\nEvery error has the same shape: `{ \"message\": \"...\" }`."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Local Docker"
+    }
+  ],
+  "security": [],
+  "tags": [
+    {
+      "name": "System",
+      "description": "Checks that the API is running"
+    },
+    {
+      "name": "Import",
+      "description": "Loads the data sheet into MongoDB"
+    },
+    {
+      "name": "Policies",
+      "description": "Searches and groups policies"
+    },
+    {
+      "name": "Messages",
+      "description": "Saves a message at a chosen time"
+    },
+    {
+      "name": "Debug",
+      "description": "Test helpers, only in development"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "System"
+        ],
+        "summary": "Health check",
+        "description": "Returns 200 when the API is running.",
+        "operationId": "getHealth",
+        "x-apidog-folder": "System",
+        "x-apidog-status": "tested",
+        "responses": {
+          "200": {
+            "description": "The API is running.",
+            "x-apidog-name": "Running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                },
+                "examples": {
+                  "running": {
+                    "summary": "Running",
+                    "value": {
+                      "status": "ok"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/upload": {
+      "post": {
+        "tags": [
+          "Import"
+        ],
+        "summary": "Upload policy sheet",
+        "description": "Reads an XLSX or CSV file in a worker thread and saves agents, users, accounts, categories, carriers and policies.\n\n- The file can be up to 10 MB.\n- A bad row is skipped and reported. It does not stop the import.\n- Uploading the same file again updates the data and does not create duplicates.\n- Dates must be `YYYY-MM-DD` or real Excel dates.\n- In an XLSX file, format the zip column as text, or Excel drops a zero at the start.\n\n**Required columns:** `agent`, `firstname`, `email`, `account_name`, `category_name`, `company_name`, `policy_number`, `policy_start_date`, `policy_end_date`, `dob`\n\n**Optional columns:** `userType`, `gender`, `phone`, `address`, `state`, `zip`\n\nOther columns are ignored.",
+        "operationId": "uploadSheet",
+        "x-apidog-folder": "Import",
+        "x-apidog-status": "tested",
+        "requestBody": {
+          "required": true,
+          "description": "Form data with one file.",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadRequest"
+              },
+              "encoding": {
+                "file": {
+                  "contentType": "text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The import finished. Check `skipped` for rows that were not saved.",
+            "x-apidog-name": "Import completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResult"
+                },
+                "examples": {
+                  "allSaved": {
+                    "summary": "All rows saved",
+                    "value": {
+                      "message": "Import completed",
+                      "totalRows": 1198,
+                      "imported": 1198,
+                      "skipped": []
+                    }
+                  },
+                  "someSkipped": {
+                    "summary": "Some rows skipped",
+                    "value": {
+                      "message": "Import completed",
+                      "totalRows": 100,
+                      "imported": 98,
+                      "skipped": [
+                        {
+                          "row": 12,
+                          "reason": "policy number is missing"
+                        },
+                        {
+                          "row": 40,
+                          "reason": "policy start date is not valid"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The file is missing, has the wrong type, is too large or has no data.",
+            "x-apidog-name": "Bad file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "noFile": {
+                    "summary": "No file, or not .xlsx or .csv",
+                    "value": {
+                      "message": "Send a .xlsx or .csv file in the 'file' field"
+                    }
+                  },
+                  "wrongField": {
+                    "summary": "File sent in another field",
+                    "value": {
+                      "message": "Unexpected file field"
+                    }
+                  },
+                  "tooLarge": {
+                    "summary": "File over 10 MB",
+                    "value": {
+                      "message": "File too large"
+                    }
+                  },
+                  "noRows": {
+                    "summary": "No data rows",
+                    "value": {
+                      "message": "The file has no data rows"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The file is damaged and cannot be read, or the database failed.",
+            "x-apidog-name": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "serverError": {
+                    "summary": "Damaged file or database error",
+                    "value": {
+                      "message": "Something went wrong"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/policies/search": {
+      "get": {
+        "tags": [
+          "Policies"
+        ],
+        "summary": "Search policies by username",
+        "description": "Finds users whose name contains `username` and returns their policies with user, category (LOB) and carrier details. Upper and lower case are treated the same. Special characters such as `.` and `*` are treated as normal text.",
+        "operationId": "searchPolicies",
+        "x-apidog-folder": "Policies",
+        "x-apidog-status": "tested",
+        "parameters": [
+          {
+            "name": "username",
+            "in": "query",
+            "description": "All or part of the name in the `firstname` column of the sheet. Send it only once.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "examples": {
+              "partial": {
+                "summary": "Part of a name",
+                "value": "an"
+              },
+              "full": {
+                "summary": "Full name",
+                "value": "Jane Example"
+              },
+              "notFound": {
+                "summary": "No match, returns 404",
+                "value": "zzzznope"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Policies of every matching user.",
+            "x-apidog-name": "Policies found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicySearchResult"
+                },
+                "examples": {
+                  "found": {
+                    "summary": "One policy found",
+                    "value": {
+                      "count": 1,
+                      "policies": [
+                        {
+                          "_id": "6b35004193a9e654686e18d1",
+                          "policyNumber": "ABC123",
+                          "categoryId": {
+                            "_id": "6b35004193a9e654686e2001",
+                            "categoryName": "Personal Auto"
+                          },
+                          "companyId": {
+                            "_id": "6b35004193a9e654686e3001",
+                            "companyName": "Example Insurance"
+                          },
+                          "endDate": "2019-11-02T00:00:00.000Z",
+                          "startDate": "2018-11-02T00:00:00.000Z",
+                          "userId": {
+                            "_id": "6b35004193a9e654686e1001",
+                            "firstName": "Jane Example",
+                            "email": "jane@example.com",
+                            "address": "1 Example Street",
+                            "dob": "1980-05-14T00:00:00.000Z",
+                            "gender": "Female",
+                            "phone": "5550100",
+                            "state": "NC",
+                            "userType": "Active Client",
+                            "zip": "27601"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`username` is missing, empty or sent more than once.",
+            "x-apidog-name": "Missing username",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missing": {
+                    "summary": "Missing username",
+                    "value": {
+                      "message": "username is required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No user name contains the given text.",
+            "x-apidog-name": "User not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "notFound": {
+                    "summary": "No match",
+                    "value": {
+                      "message": "No user found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something failed on the server. The details are only in the server log.",
+            "x-apidog-name": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "serverError": {
+                    "summary": "Unexpected error",
+                    "value": {
+                      "message": "Something went wrong"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/policies/aggregate": {
+      "get": {
+        "tags": [
+          "Policies"
+        ],
+        "summary": "Policies grouped by user",
+        "description": "Returns one item for each user, with the total number of policies and the list. Users with the most policies come first. A page after the last one returns an empty `users` list.",
+        "operationId": "aggregatePolicies",
+        "x-apidog-folder": "Policies",
+        "x-apidog-status": "tested",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Page number, starting at 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "example": 1
+            },
+            "example": 1
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Users on each page. A value above 100 is treated as 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 20,
+              "example": 20
+            },
+            "example": 20
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of users with their policies.",
+            "x-apidog-name": "Grouped policies",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyAggregateResult"
+                },
+                "examples": {
+                  "firstPage": {
+                    "summary": "First page",
+                    "value": {
+                      "page": 1,
+                      "limit": 20,
+                      "users": [
+                        {
+                          "_id": "6b35004193a9e654686e1001",
+                          "totalPolicies": 1,
+                          "policies": [
+                            {
+                              "policyNumber": "ABC123",
+                              "startDate": "2018-11-02T00:00:00.000Z",
+                              "endDate": "2019-11-02T00:00:00.000Z",
+                              "categoryName": "Personal Auto",
+                              "companyName": "Example Insurance"
+                            }
+                          ],
+                          "firstName": "Jane Example",
+                          "email": "jane@example.com"
+                        }
+                      ]
+                    }
+                  },
+                  "pastEnd": {
+                    "summary": "Page after the last one",
+                    "value": {
+                      "page": 999,
+                      "limit": 20,
+                      "users": []
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`page` or `limit` is not a whole number above 0.",
+            "x-apidog-name": "Bad page or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Bad page or limit",
+                    "value": {
+                      "message": "page and limit must be whole numbers above 0"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something failed on the server. The details are only in the server log.",
+            "x-apidog-name": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "serverError": {
+                    "summary": "Unexpected error",
+                    "value": {
+                      "message": "Something went wrong"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/messages": {
+      "post": {
+        "tags": [
+          "Messages"
+        ],
+        "summary": "Schedule a message",
+        "description": "Saves the message to the `messages` collection at the given day and time.\n\nThe day and time are read as **Indian time (+05:30)** and must be in the future. `runAt` in the response is the same moment in UTC, so 15:30 becomes 10:00.\n\nThe message is stored first, so a server restart does not lose it.",
+        "operationId": "scheduleMessage",
+        "x-apidog-folder": "Messages",
+        "x-apidog-status": "tested",
+        "requestBody": {
+          "required": true,
+          "description": "The message and when to save it.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleMessageRequest"
+              },
+              "examples": {
+                "valid": {
+                  "summary": "Valid message",
+                  "value": {
+                    "message": "Hello",
+                    "day": "2027-12-31",
+                    "time": "15:30"
+                  }
+                },
+                "past": {
+                  "summary": "Time in the past, returns 400",
+                  "value": {
+                    "message": "Hello",
+                    "day": "2020-01-01",
+                    "time": "10:00"
+                  }
+                },
+                "badDate": {
+                  "summary": "30 February, returns 400",
+                  "value": {
+                    "message": "Hello",
+                    "day": "2027-02-30",
+                    "time": "10:00"
+                  }
+                },
+                "missingTime": {
+                  "summary": "No time, returns 400",
+                  "value": {
+                    "message": "Hello",
+                    "day": "2027-12-31"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The message is waiting for its time.",
+            "x-apidog-name": "Message scheduled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledMessage"
+                },
+                "examples": {
+                  "scheduled": {
+                    "summary": "Scheduled",
+                    "value": {
+                      "id": "6b35019e40c2ec3b8d98cd40",
+                      "runAt": "2027-12-31T10:00:00.000Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field is missing or wrong, or the time has passed.",
+            "x-apidog-name": "Bad message, day or time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missingField": {
+                    "summary": "Field missing or not text",
+                    "value": {
+                      "message": "message, day and time are required and must be text"
+                    }
+                  },
+                  "emptyMessage": {
+                    "summary": "Empty message",
+                    "value": {
+                      "message": "message cannot be empty"
+                    }
+                  },
+                  "badFormat": {
+                    "summary": "Wrong day or time",
+                    "value": {
+                      "message": "day must be YYYY-MM-DD and time must be HH:mm"
+                    }
+                  },
+                  "past": {
+                    "summary": "Time in the past",
+                    "value": {
+                      "message": "day and time must be in the future (Indian time)"
+                    }
+                  },
+                  "badJson": {
+                    "summary": "Body is not valid JSON",
+                    "value": {
+                      "message": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The JSON body is over 100 KB.",
+            "x-apidog-name": "Body too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "tooLarge": {
+                    "summary": "Body over 100 KB",
+                    "value": {
+                      "message": "request entity too large"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something failed on the server. The details are only in the server log.",
+            "x-apidog-name": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "serverError": {
+                    "summary": "Unexpected error",
+                    "value": {
+                      "message": "Something went wrong"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/debug/cpu": {
+      "get": {
+        "tags": [
+          "Debug"
+        ],
+        "summary": "Keep CPU busy for 30 seconds",
+        "description": "Tests the CPU restart. It answers first and then keeps the CPU busy, so **every other request waits or fails** until the server has restarted, about 30 seconds later.\n\nWatch it with `docker compose logs -f api`.\n\nThis route exists only when `NODE_ENV=development`.",
+        "operationId": "keepCpuBusy",
+        "x-apidog-folder": "Debug",
+        "x-apidog-status": "tested",
+        "responses": {
+          "200": {
+            "description": "The CPU is now busy.",
+            "x-apidog-name": "CPU busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                },
+                "examples": {
+                  "busy": {
+                    "summary": "Started",
+                    "value": {
+                      "message": "CPU will be busy for 30 seconds"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The API is not running in development mode. The body is an HTML page from Express.",
+            "x-apidog-name": "Not in development",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "The shape of every error.",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "What went wrong",
+            "example": "username is required"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "x-apidog-orders": [
+          "message"
+        ]
+      },
+      "Message": {
+        "type": "object",
+        "description": "A short text answer.",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Result of the call",
+            "example": "CPU will be busy for 30 seconds"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "x-apidog-orders": [
+          "message"
+        ]
+      },
+      "Health": {
+        "type": "object",
+        "description": "API status.",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `ok`",
+            "example": "ok",
+            "enum": [
+              "ok"
+            ],
+            "x-apidog-enum": [
+              {
+                "value": "ok",
+                "name": "OK",
+                "description": "The API is running"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "x-apidog-orders": [
+          "status"
+        ]
+      },
+      "UploadRequest": {
+        "type": "object",
+        "description": "Form data for the import.",
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "description": "An `.xlsx` or `.csv` file of up to 10 MB"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "x-apidog-orders": [
+          "file"
+        ]
+      },
+      "SkippedRow": {
+        "type": "object",
+        "description": "A row that was not saved.",
+        "properties": {
+          "row": {
+            "type": "integer",
+            "description": "Row number in the sheet. Row 1 is the header.",
+            "example": 12,
+            "minimum": 2
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the row was skipped",
+            "example": "policy number is missing"
+          }
+        },
+        "required": [
+          "row",
+          "reason"
+        ],
+        "x-apidog-orders": [
+          "row",
+          "reason"
+        ]
+      },
+      "ImportResult": {
+        "type": "object",
+        "description": "Result of an import.",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Result text",
+            "example": "Import completed"
+          },
+          "totalRows": {
+            "type": "integer",
+            "description": "Data rows in the sheet",
+            "example": 100,
+            "minimum": 1
+          },
+          "imported": {
+            "type": "integer",
+            "description": "Rows that were saved",
+            "example": 98,
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "array",
+            "description": "Rows that were not saved",
+            "items": {
+              "$ref": "#/components/schemas/SkippedRow"
+            }
+          }
+        },
+        "required": [
+          "message",
+          "totalRows",
+          "imported",
+          "skipped"
+        ],
+        "x-apidog-orders": [
+          "message",
+          "totalRows",
+          "imported",
+          "skipped"
+        ]
+      },
+      "User": {
+        "type": "object",
+        "description": "A person from the sheet. Email and first name together are unique.",
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "User id",
+            "example": "6b35004193a9e654686e1001",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "firstName": {
+            "type": "string",
+            "description": "Full name from the `firstname` column",
+            "example": "Jane Example",
+            "x-apidog-mock": "{{$person.name}}"
+          },
+          "email": {
+            "type": "string",
+            "description": "Email. Different people can share one.",
+            "example": "jane@example.com",
+            "format": "email"
+          },
+          "dob": {
+            "type": "string",
+            "description": "Date of birth, at midnight UTC",
+            "example": "1980-05-14T00:00:00.000Z",
+            "format": "date-time"
+          },
+          "phone": {
+            "type": "string",
+            "description": "Phone, as text. Can be empty.",
+            "example": "5550100"
+          },
+          "address": {
+            "type": "string",
+            "description": "Address. Can be empty.",
+            "example": "1 Example Street"
+          },
+          "state": {
+            "type": "string",
+            "description": "State. Can be empty.",
+            "example": "NC"
+          },
+          "zip": {
+            "type": "string",
+            "description": "Zip code, as text. Can be empty.",
+            "example": "27601"
+          },
+          "gender": {
+            "type": "string",
+            "description": "`Male`, `Female` or empty in the current sheet",
+            "example": "Female"
+          },
+          "userType": {
+            "type": "string",
+            "description": "User type. Can be empty.",
+            "example": "Active Client"
+          }
+        },
+        "required": [
+          "_id",
+          "firstName",
+          "email",
+          "dob",
+          "phone",
+          "address",
+          "state",
+          "zip",
+          "gender",
+          "userType"
+        ],
+        "x-apidog-orders": [
+          "_id",
+          "firstName",
+          "email",
+          "dob",
+          "phone",
+          "address",
+          "state",
+          "zip",
+          "gender",
+          "userType"
+        ]
+      },
+      "Category": {
+        "type": "object",
+        "description": "Line of business (LOB).",
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "Category id",
+            "example": "6b35004193a9e654686e2001",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "categoryName": {
+            "type": "string",
+            "description": "Category name",
+            "example": "Personal Auto"
+          }
+        },
+        "required": [
+          "_id",
+          "categoryName"
+        ],
+        "x-apidog-orders": [
+          "_id",
+          "categoryName"
+        ]
+      },
+      "Carrier": {
+        "type": "object",
+        "description": "Insurance company.",
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "Carrier id",
+            "example": "6b35004193a9e654686e3001",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "companyName": {
+            "type": "string",
+            "description": "Company name",
+            "example": "Example Insurance"
+          }
+        },
+        "required": [
+          "_id",
+          "companyName"
+        ],
+        "x-apidog-orders": [
+          "_id",
+          "companyName"
+        ]
+      },
+      "Policy": {
+        "type": "object",
+        "description": "A policy with its linked records filled in.",
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "Policy id",
+            "example": "6b35004193a9e654686e18d1",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "policyNumber": {
+            "type": "string",
+            "description": "Unique policy number",
+            "example": "ABC123"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "Start date, at midnight UTC",
+            "example": "2018-11-02T00:00:00.000Z",
+            "format": "date-time"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "End date, at midnight UTC",
+            "example": "2019-11-02T00:00:00.000Z",
+            "format": "date-time"
+          },
+          "userId": {
+            "$ref": "#/components/schemas/User"
+          },
+          "categoryId": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "companyId": {
+            "$ref": "#/components/schemas/Carrier"
+          }
+        },
+        "required": [
+          "_id",
+          "policyNumber",
+          "startDate",
+          "endDate",
+          "userId",
+          "categoryId",
+          "companyId"
+        ],
+        "x-apidog-orders": [
+          "_id",
+          "policyNumber",
+          "startDate",
+          "endDate",
+          "userId",
+          "categoryId",
+          "companyId"
+        ]
+      },
+      "PolicySearchResult": {
+        "type": "object",
+        "description": "Search result.",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "Number of policies found",
+            "example": 1,
+            "minimum": 0
+          },
+          "policies": {
+            "type": "array",
+            "description": "Policies found",
+            "items": {
+              "$ref": "#/components/schemas/Policy"
+            }
+          }
+        },
+        "required": [
+          "count",
+          "policies"
+        ],
+        "x-apidog-orders": [
+          "count",
+          "policies"
+        ]
+      },
+      "PolicySummary": {
+        "type": "object",
+        "description": "A policy inside a user group.",
+        "properties": {
+          "policyNumber": {
+            "type": "string",
+            "description": "Unique policy number",
+            "example": "ABC123"
+          },
+          "startDate": {
+            "type": "string",
+            "description": "Start date, at midnight UTC",
+            "example": "2018-11-02T00:00:00.000Z",
+            "format": "date-time"
+          },
+          "endDate": {
+            "type": "string",
+            "description": "End date, at midnight UTC",
+            "example": "2019-11-02T00:00:00.000Z",
+            "format": "date-time"
+          },
+          "categoryName": {
+            "type": "string",
+            "description": "Category (LOB) name",
+            "example": "Personal Auto"
+          },
+          "companyName": {
+            "type": "string",
+            "description": "Carrier name",
+            "example": "Example Insurance"
+          }
+        },
+        "required": [
+          "policyNumber",
+          "startDate",
+          "endDate",
+          "categoryName",
+          "companyName"
+        ],
+        "x-apidog-orders": [
+          "policyNumber",
+          "startDate",
+          "endDate",
+          "categoryName",
+          "companyName"
+        ]
+      },
+      "UserPolicies": {
+        "type": "object",
+        "description": "One user with all their policies.",
+        "properties": {
+          "_id": {
+            "type": "string",
+            "description": "User id",
+            "example": "6b35004193a9e654686e1001",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "firstName": {
+            "type": "string",
+            "description": "Full name",
+            "example": "Jane Example"
+          },
+          "email": {
+            "type": "string",
+            "description": "Email",
+            "example": "jane@example.com",
+            "format": "email"
+          },
+          "totalPolicies": {
+            "type": "integer",
+            "description": "Number of policies",
+            "example": 1,
+            "minimum": 1
+          },
+          "policies": {
+            "type": "array",
+            "description": "Policies of this user",
+            "items": {
+              "$ref": "#/components/schemas/PolicySummary"
+            }
+          }
+        },
+        "required": [
+          "_id",
+          "firstName",
+          "email",
+          "totalPolicies",
+          "policies"
+        ],
+        "x-apidog-orders": [
+          "_id",
+          "firstName",
+          "email",
+          "totalPolicies",
+          "policies"
+        ]
+      },
+      "PolicyAggregateResult": {
+        "type": "object",
+        "description": "One page of users with their policies.",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "description": "Page number",
+            "example": 1,
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Users on each page, after the cap of 100",
+            "example": 20,
+            "minimum": 1,
+            "maximum": 100
+          },
+          "users": {
+            "type": "array",
+            "description": "Users on this page",
+            "items": {
+              "$ref": "#/components/schemas/UserPolicies"
+            }
+          }
+        },
+        "required": [
+          "page",
+          "limit",
+          "users"
+        ],
+        "x-apidog-orders": [
+          "page",
+          "limit",
+          "users"
+        ]
+      },
+      "ScheduleMessageRequest": {
+        "type": "object",
+        "description": "A message and when to save it.",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Text to save. It cannot be empty.",
+            "example": "Hello",
+            "minLength": 1
+          },
+          "day": {
+            "type": "string",
+            "description": "Date as YYYY-MM-DD",
+            "example": "2027-12-31",
+            "format": "date"
+          },
+          "time": {
+            "type": "string",
+            "description": "24-hour Indian time as HH:mm",
+            "example": "15:30",
+            "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+          }
+        },
+        "required": [
+          "message",
+          "day",
+          "time"
+        ],
+        "x-apidog-orders": [
+          "message",
+          "day",
+          "time"
+        ]
+      },
+      "ScheduledMessage": {
+        "type": "object",
+        "description": "A message waiting for its time.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Id of the scheduled message",
+            "example": "6b35019e40c2ec3b8d98cd40",
+            "pattern": "^[0-9a-f]{24}$"
+          },
+          "runAt": {
+            "type": "string",
+            "description": "When the message will be saved, in UTC",
+            "example": "2027-12-31T10:00:00.000Z",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "runAt"
+        ],
+        "x-apidog-orders": [
+          "id",
+          "runAt"
+        ]
+      }
+    }
+  }
+}
